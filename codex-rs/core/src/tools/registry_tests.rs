@@ -179,6 +179,31 @@ fn handler_looks_up_namespaced_aliases_explicitly() {
     );
 }
 
+#[test]
+fn self_namespaced_tool_names_do_not_fallback_when_ambiguous() {
+    let registry = ToolRegistry::new(HashMap::from([
+        (
+            codex_tools::ToolName::namespaced("web", "run"),
+            Arc::new(TestHandler {
+                tool_name: codex_tools::ToolName::namespaced("web", "run"),
+            }) as Arc<dyn CoreToolRuntime>,
+        ),
+        (
+            codex_tools::ToolName::namespaced("image_gen", "run"),
+            Arc::new(TestHandler {
+                tool_name: codex_tools::ToolName::namespaced("image_gen", "run"),
+            }) as Arc<dyn CoreToolRuntime>,
+        ),
+    ]));
+
+    assert_eq!(
+        registry
+            .tool(&codex_tools::ToolName::namespaced("run", "run"))
+            .is_none(),
+        true
+    );
+}
+
 #[tokio::test]
 async fn function_tools_expose_default_hook_payloads_and_rewrites() -> anyhow::Result<()> {
     let (session, turn) = crate::session::tests::make_session_and_context().await;
@@ -447,6 +472,103 @@ async fn dispatch_notifies_tool_lifecycle_contributors() -> anyhow::Result<()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain(..)
         .collect::<Vec<_>>();
+    assert_eq!(expected, actual);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_canonicalizes_self_namespaced_plain_tool_names() -> anyhow::Result<()> {
+    let (mut session, turn) = crate::session::tests::make_session_and_context().await;
+    let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut builder = codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();
+    builder.tool_lifecycle_contributor(Arc::new(ToolLifecycleRecorder {
+        records: Arc::clone(&records),
+    }));
+    session.services.extensions = Arc::new(builder.build());
+
+    let canonical_tool_name = codex_tools::ToolName::plain("exec_command");
+    let requested_tool_name = codex_tools::ToolName::namespaced("exec_command", "exec_command");
+    let handler = Arc::new(LifecycleTestHandler {
+        tool_name: canonical_tool_name.clone(),
+        result: LifecycleTestResult::Ok { success: true },
+    }) as Arc<dyn CoreToolRuntime>;
+    let registry = ToolRegistry::new(HashMap::from([(canonical_tool_name.clone(), handler)]));
+
+    registry
+        .dispatch_any(test_invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "call-1",
+            requested_tool_name,
+        ))
+        .await?;
+
+    let actual = records
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect::<Vec<_>>();
+    let expected = vec![
+        RecordedToolLifecycle::Start {
+            call_id: "call-1".to_string(),
+            tool_name: canonical_tool_name.clone(),
+        },
+        RecordedToolLifecycle::Finish {
+            call_id: "call-1".to_string(),
+            tool_name: canonical_tool_name,
+            outcome: codex_extension_api::ToolCallOutcome::Completed { success: true },
+        },
+    ];
+    assert_eq!(expected, actual);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_canonicalizes_self_namespaced_unique_namespaced_tool_names() -> anyhow::Result<()>
+{
+    let (mut session, turn) = crate::session::tests::make_session_and_context().await;
+    let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut builder = codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();
+    builder.tool_lifecycle_contributor(Arc::new(ToolLifecycleRecorder {
+        records: Arc::clone(&records),
+    }));
+    session.services.extensions = Arc::new(builder.build());
+
+    let canonical_tool_name = codex_tools::ToolName::namespaced("clock", "curr_time");
+    let requested_tool_name = codex_tools::ToolName::namespaced("curr_time", "curr_time");
+    let handler = Arc::new(LifecycleTestHandler {
+        tool_name: canonical_tool_name.clone(),
+        result: LifecycleTestResult::Ok { success: true },
+    }) as Arc<dyn CoreToolRuntime>;
+    let registry = ToolRegistry::new(HashMap::from([(canonical_tool_name.clone(), handler)]));
+
+    registry
+        .dispatch_any(test_invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "call-1",
+            requested_tool_name,
+        ))
+        .await?;
+
+    let actual = records
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain(..)
+        .collect::<Vec<_>>();
+    let expected = vec![
+        RecordedToolLifecycle::Start {
+            call_id: "call-1".to_string(),
+            tool_name: canonical_tool_name.clone(),
+        },
+        RecordedToolLifecycle::Finish {
+            call_id: "call-1".to_string(),
+            tool_name: canonical_tool_name,
+            outcome: codex_extension_api::ToolCallOutcome::Completed { success: true },
+        },
+    ];
     assert_eq!(expected, actual);
 
     Ok(())

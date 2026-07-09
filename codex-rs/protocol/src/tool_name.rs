@@ -37,7 +37,15 @@ impl ToolName {
 impl fmt::Display for ToolName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.namespace {
-            Some(namespace) => write!(f, "{namespace}{}", self.name),
+            Some(namespace)
+                if namespace.ends_with('.')
+                    || namespace.ends_with('/')
+                    || namespace.ends_with(':')
+                    || namespace.ends_with("__") =>
+            {
+                write!(f, "{namespace}{}", self.name)
+            }
+            Some(namespace) => write!(f, "{namespace}.{}", self.name),
             None => f.write_str(&self.name),
         }
     }
@@ -74,3 +82,7 @@ impl From<&str> for ToolName {
         Self::plain(name)
     }
 }
+
+#[cfg(test)]
+#[path = "tool_name_tests.rs"]
+mod tests;

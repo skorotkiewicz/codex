@@ -356,8 +356,41 @@ impl ToolRegistry {
         Self::new(HashMap::from([(name, handler as Arc<dyn CoreToolRuntime>)]))
     }
 
+    fn resolved_tool(
+        &self,
+        requested_name: &ToolName,
+    ) -> Option<(ToolName, Arc<dyn CoreToolRuntime>)> {
+        if let Some(tool) = self.tools.get(requested_name) {
+            return Some((requested_name.clone(), Arc::clone(tool)));
+        }
+
+        let namespace = requested_name.namespace.as_deref()?;
+        if namespace != requested_name.name {
+            return None;
+        }
+
+        // GPT-5.5 may mirror a built-in tool name into `namespace`. Prefer the
+        // plain registration and otherwise fall back only when the leaf name is
+        // unique across registered tools.
+        let plain_name = ToolName::plain(requested_name.name.clone());
+        if let Some(tool) = self.tools.get(&plain_name) {
+            return Some((plain_name, Arc::clone(tool)));
+        }
+
+        let mut matching_tools = self
+            .tools
+            .iter()
+            .filter(|(candidate_name, _)| candidate_name.name == requested_name.name);
+        let (canonical_name, tool) = matching_tools.next()?;
+        if matching_tools.next().is_some() {
+            return None;
+        }
+
+        Some((canonical_name.clone(), Arc::clone(tool)))
+    }
+
     fn tool(&self, name: &ToolName) -> Option<Arc<dyn CoreToolRuntime>> {
-        self.tools.get(name).map(Arc::clone)
+        self.resolved_tool(name).map(|(_, tool)| tool)
     }
 
     #[cfg(test)]
@@ -369,7 +402,7 @@ impl ToolRegistry {
 
     #[cfg(test)]
     pub(crate) fn tool_exposure(&self, name: &ToolName) -> Option<ToolExposure> {
-        self.tools.get(name).map(|tool| tool.exposure())
+        self.resolved_tool(name).map(|(_, tool)| tool.exposure())
     }
 
     pub(crate) fn create_diff_consumer(
@@ -407,8 +440,6 @@ impl ToolRegistry {
         mut invocation: ToolInvocation,
         terminal_outcome_reached: Option<Arc<AtomicBool>>,
     ) -> Result<AnyToolResult, FunctionCallError> {
-        let tool_name = invocation.tool_name.clone();
-        let tool_name_flat = flat_tool_name(&tool_name);
         let call_id_owned = invocation.call_id.clone();
         let otel = invocation.turn.session_telemetry.clone();
         let base_tool_result_tags = [
@@ -438,9 +469,23 @@ impl ToolRegistry {
             }
         }
 
+        let resolved_tool = self.resolved_tool(&invocation.tool_name);
+        if let Some((canonical_tool_name, _)) = &resolved_tool
+            && invocation.tool_name != *canonical_tool_name
+        {
+            tracing::debug!(
+                requested_tool_name = %invocation.tool_name,
+                canonical_tool_name = %canonical_tool_name,
+                "canonicalized self-namespaced tool call"
+            );
+            invocation.tool_name = canonical_tool_name.clone();
+        }
+
         let dispatch_trace = ToolDispatchTrace::start(&invocation);
-        let tool = match self.tool(&tool_name) {
-            Some(tool) => tool,
+        let tool_name = invocation.tool_name.clone();
+        let tool_name_flat = flat_tool_name(&tool_name);
+        let tool = match resolved_tool {
+            Some((_, tool)) => tool,
             None => {
                 let message = unsupported_tool_call_message(&invocation.payload, &tool_name);
                 let log_payload = invocation.payload.log_payload();
